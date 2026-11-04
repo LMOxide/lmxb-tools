@@ -1,0 +1,35 @@
+[package]
+name = "lmxb-tools"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Read and write LMXB, the binary XML of LEGO Minifigures Online, and extract resources from its RDB"
+repository = "https://github.com/LMOxide/lmxb-tools"
+keywords = ["lego", "lmo", "xml", "binary-xml", "reverse-engineering"]
+
+[lib]
+name = "lmxb"
+
+[[bin]]
+name = "lmxb"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:anyhow"]
+
+[dependencies]
+anyhow = { version = "1.0.104", optional = true }
+clap = { version = "4.6.7", features = ["derive", "env"], optional = true }
+flate2 = "1.1.10"
+quick-xml = "0.37.5"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+thiserror = "2.0.18"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+strip = true
