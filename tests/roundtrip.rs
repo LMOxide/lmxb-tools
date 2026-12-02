@@ -188,3 +188,47 @@ fn client_install_round_trips() {
     eprintln!("{n} LMXB resources round-trip");
     assert!(n > 0);
 }
+
+/// A file of 100 levels of two-node children arrays, where both nodes of a level have the next
+/// level's array as their children: under 4 KB, and 2^100 nodes if decoded naively. It is refused
+/// once it passes the budget.
+#[test]
+fn shared_children_arrays_are_refused() {
+    const LEVELS: u32 = 100;
+    let node = |b: &mut Vec<u8>, children: u32, nc: u16, name: u32| {
+        for v in [children, u32::MAX, name] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&nc.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+    };
+    // offsets from byte 8: header, the root at 16, level k's array at 32 + 32k, then the empty name
+    let pool = 32 + 32 * LEVELS;
+    let mut b = b"LMXB\x01\0\0\0".to_vec();
+    for v in [16u32, pool - 1, pool - 1, 1] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    node(&mut b, 32, 2, pool);
+    for k in 0..LEVELS {
+        let (children, nc) = if k + 1 < LEVELS { (32 + 32 * (k + 1), 2) } else { (0, 0) };
+        node(&mut b, children, nc, pool);
+        node(&mut b, children, nc, pool);
+    }
+    b.push(0);
+    assert!(b.len() < 4096);
+    assert!(matches!(lmxb::decode(&b), Err(lmxb::Error::Bloated)), "{:?}", lmxb::decode(&b).map(|_| ()));
+}
+
+/// IOz1 data that inflates past the limit is refused, not read whole.
+#[test]
+fn inflation_is_capped() {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    let zeros = vec![0u8; 1 << 20];
+    for _ in 0..(lmxb::MAX_INFLATED >> 20) + 1 {
+        z.write_all(&zeros).unwrap();
+    }
+    let mut b = b"IOz1\0\0\0\0".to_vec();
+    b.extend(z.finish().unwrap());
+    assert!(matches!(lmxb::unwrap(&b), Err(lmxb::Error::InflatedTooLarge)));
+}

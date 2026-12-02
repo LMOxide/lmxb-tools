@@ -77,6 +77,10 @@ pub enum Error {
     NotLatin1(char, String),
     #[error("encoded file would be larger than 4 GiB")]
     TooLarge,
+    #[error("the file decodes to far more than its size allows (corrupt, or nodes and strings reused over and over)")]
+    Bloated,
+    #[error("IOz1 data inflates to more than {} MiB", MAX_INFLATED >> 20)]
+    InflatedTooLarge,
     #[error("IOz1 data: {0}")]
     Zlib(#[from] std::io::Error),
     #[error("XML: {0}")]
@@ -87,6 +91,9 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The most [`unwrap`] inflates `IOz1` data to (the client's largest resources are a few MiB).
+pub const MAX_INFLATED: u64 = 1 << 30;
+
 /// Strip the wrappers a resource body can come in: the 12-byte `.rdbres` header (u32 type,
 /// u32 id|flags, u32 1) and `IOz1` zlib compression (as the patch server's rdb-cache stores
 /// them). Anything else is returned unchanged.
@@ -94,7 +101,10 @@ pub fn unwrap(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
     if let Some(rest) = bytes.strip_prefix(b"IOz1") {
         let z = rest.get(4..).ok_or(Error::Truncated)?;
         let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(z).read_to_end(&mut out)?;
+        flate2::read::ZlibDecoder::new(z).take(MAX_INFLATED + 1).read_to_end(&mut out)?;
+        if out.len() as u64 > MAX_INFLATED {
+            return Err(Error::InflatedTooLarge);
+        }
         return Ok(Cow::Owned(out));
     }
     if !is_lmxb(bytes) && bytes.len() >= 16 && is_lmxb(&bytes[12..]) {
