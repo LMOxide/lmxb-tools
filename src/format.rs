@@ -106,8 +106,11 @@ impl Reader<'_> {
             }
             return Ok(Node::Text(name));
         }
+        // pay for what the vectors reserve before reserving it: children are decoded depth
+        // first, so a chain of nodes each claiming 65535 children would otherwise reserve
+        // gigabytes along the path before any child is read
+        self.spend(ATTR_COST * na + std::mem::size_of::<Node>() * nc)?;
         let mut el = Element { name, attrs: Vec::with_capacity(na), children: Vec::with_capacity(nc) };
-        self.spend(ATTR_COST * na)?;
         for i in 0..na {
             let a = attrs as usize + ATTR * i;
             el.attrs.push((self.string(self.u32(a)?)?, self.string(self.u32(a + 4)?)?));

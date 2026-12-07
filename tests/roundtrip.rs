@@ -219,6 +219,32 @@ fn shared_children_arrays_are_refused() {
     assert!(matches!(lmxb::decode(&b), Err(lmxb::Error::Bloated)), "{:?}", lmxb::decode(&b).map(|_| ()));
 }
 
+/// A chain of nodes that each claim 65535 children (only the first one there) is refused before
+/// the reserved child vectors add up: they're paid for before they're allocated.
+#[test]
+fn claimed_children_are_paid_for_first() {
+    const LEVELS: u32 = 200;
+    // offsets from byte 8: header (16), then one node per level (16 each), then the empty name
+    let pool = 16 + 16 * LEVELS;
+    let mut b = b"LMXB\x01\0\0\0".to_vec();
+    for v in [16u32, pool - 1, pool - 1, 1] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for k in 0..LEVELS {
+        // each node's children start at the next level's node
+        let children = if k + 1 < LEVELS { 16 + 16 * (k + 1) } else { 0 };
+        let nc: u16 = if k + 1 < LEVELS { u16::MAX } else { 0 };
+        for v in [children, u32::MAX, pool] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&nc.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+    }
+    b.push(0);
+    assert!(b.len() < 8192);
+    assert!(matches!(lmxb::decode(&b), Err(lmxb::Error::Bloated)), "{:?}", lmxb::decode(&b).map(|_| ()));
+}
+
 /// IOz1 data that inflates past the limit is refused, not read whole.
 #[test]
 fn inflation_is_capped() {
