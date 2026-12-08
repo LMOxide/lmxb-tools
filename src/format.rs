@@ -18,6 +18,16 @@ const ATTR: usize = 8;
 const NONE: u32 = u32::MAX;
 /// Deeper trees are treated as corrupt (the deepest in the client is under 20).
 const MAX_DEPTH: usize = 256;
+/// How much memory a decode may take, about, per byte of input (at least [`MIN_BUDGET`]).
+/// Nodes, attribute lists and strings are offsets, so a small crafted file can point at the same
+/// ones over and over (children arrays shared at every level make a tree of 2^256 nodes from a
+/// few hundred bytes). The client's files take well under this: their nodes are never shared,
+/// only strings and attribute runs.
+const BUDGET_PER_BYTE: usize = 64;
+const MIN_BUDGET: usize = 64 << 20;
+/// What a decoded node and a decoded attribute take, about, besides their strings' bytes.
+const NODE_COST: usize = 96;
+const ATTR_COST: usize = 48;
 
 /// True if `bytes` start with the LMXB magic.
 pub fn is_lmxb(bytes: &[u8]) -> bool {
@@ -42,6 +52,8 @@ fn to_latin1(s: &str) -> Result<Vec<u8>> {
 
 struct Reader<'a> {
     d: &'a [u8],
+    /// What is left of the decode's memory budget, in bytes (see [`BUDGET_PER_BYTE`]).
+    budget: std::cell::Cell<usize>,
 }
 
 impl Reader<'_> {
@@ -59,6 +71,13 @@ impl Reader<'_> {
             .ok_or(Error::OutOfBounds { what: "u16", offset: at })
     }
 
+    /// Takes `n` bytes of the budget.
+    fn spend(&self, n: usize) -> Result<()> {
+        let left = self.budget.get().checked_sub(n).ok_or(Error::Bloated)?;
+        self.budget.set(left);
+        Ok(())
+    }
+
     fn string(&self, at: u32) -> Result<String> {
         let at = at as usize;
         let rest = self.d.get(at..).ok_or(Error::OutOfBounds { what: "string", offset: at })?;
@@ -66,6 +85,7 @@ impl Reader<'_> {
             .iter()
             .position(|&b| b == 0)
             .ok_or(Error::OutOfBounds { what: "string terminator", offset: at })?;
+        self.spend(1 + end)?;
         Ok(latin1(&rest[..end]))
     }
 
@@ -73,6 +93,7 @@ impl Reader<'_> {
         if depth > MAX_DEPTH {
             return Err(Error::TooDeep(at));
         }
+        self.spend(NODE_COST)?;
         let children = self.u32(at)?;
         let attrs = self.u32(at + 4)?;
         let name = self.string(self.u32(at + 8)?)?;
@@ -85,6 +106,10 @@ impl Reader<'_> {
             }
             return Ok(Node::Text(name));
         }
+        // pay for what the vectors reserve before reserving it: children are decoded depth
+        // first, so a chain of nodes each claiming 65535 children would otherwise reserve
+        // gigabytes along the path before any child is read
+        self.spend(ATTR_COST * na + std::mem::size_of::<Node>() * nc)?;
         let mut el = Element { name, attrs: Vec::with_capacity(na), children: Vec::with_capacity(nc) };
         for i in 0..na {
             let a = attrs as usize + ATTR * i;
@@ -106,7 +131,8 @@ pub fn decode(bytes: &[u8]) -> Result<Document> {
     if version != VERSION {
         return Err(Error::Version(version));
     }
-    let r = Reader { d: &bytes[BASE..] };
+    let d = &bytes[BASE..];
+    let r = Reader { d, budget: std::cell::Cell::new(d.len().saturating_mul(BUDGET_PER_BYTE).max(MIN_BUDGET)) };
     let first = r.u32(0)? as usize;
     let count = r.u32(12)? as usize;
     // Guard against absurd counts before allocating.
@@ -259,7 +285,7 @@ pub fn info(bytes: &[u8]) -> Result<Info> {
     if !is_lmxb(bytes) {
         return Err(Error::NotLmxb);
     }
-    let r = Reader { d: bytes.get(BASE..).ok_or(Error::Truncated)? };
+    let r = Reader { d: bytes.get(BASE..).ok_or(Error::Truncated)?, budget: std::cell::Cell::new(0) };
     let nodes_at = r.u32(0)? as usize;
     let attrs_at = r.u32(4)? as usize + 1;
     let pool_at = r.u32(8)? as usize + 1;

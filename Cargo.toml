@@ -1,6 +1,6 @@
 [package]
 name = "lmxb-tools"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Read and write LMXB, the binary XML of LEGO Minifigures Online, and extract resources from its RDB"
